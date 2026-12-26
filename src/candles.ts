@@ -36,7 +36,11 @@ export type Timeframe = keyof typeof minutes;
 export const duration = (tf: Timeframe) => minutes[tf] * 60_000;
 
 export function market(exchange: Exchange, symbol: string) {
-  if (!exchanges.includes(exchange) || !/^[A-Z0-9]{1,20}\/(USD|USDC|USDT)$/.test(symbol))
+  if (
+    !exchanges.includes(exchange) ||
+    typeof symbol !== "string" ||
+    !/^[A-Z0-9]{1,20}\/(USD|USDC|USDT)$/.test(symbol)
+  )
     throw Error("Expected a supported exchange and BASE/USD, BASE/USDT or BASE/USDC");
   switch (exchange) {
     case "hyperliquid":
