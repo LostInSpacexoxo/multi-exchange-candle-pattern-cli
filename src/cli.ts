@@ -8,6 +8,7 @@ import {
   hyperliquidNotice,
   type OrderOptions,
   planOrder,
+  reconcileOrder,
 } from "./orders.js";
 import { type Signal, scan } from "./scan.js";
 
@@ -131,14 +132,19 @@ for (const execute of [false, true]) {
     console.log(formatJson(await (execute ? executeOrder(opts) : planOrder(opts))));
   });
 }
-orderCommand("cancel-order")
-  .description("Preview or request cancellation of one journal-owned entry")
-  .requiredOption("--order-id <id>", "venue order ID")
-  .addOption(live())
-  .action(async (opts) => {
-    if (opts.live) warn();
-    console.log(formatJson(await cancelOrder(opts)));
-  });
+for (const [name, handler, description] of [
+  ["cancel-order", cancelOrder, "request cancellation of"],
+  ["reconcile-order", reconcileOrder, "verify terminal status of"],
+] as const) {
+  orderCommand(name)
+    .description(`Preview or ${description} one journal-owned entry`)
+    .requiredOption("--order-id <id>", "venue order ID")
+    .addOption(live())
+    .action(async (opts) => {
+      if (opts.live) warn();
+      console.log(formatJson(await handler(opts)));
+    });
+}
 try {
   await cli.parseAsync();
 } catch (error) {

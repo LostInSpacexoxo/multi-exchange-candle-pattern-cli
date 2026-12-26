@@ -143,10 +143,15 @@ export interface CancelOptions extends OrderMarket {
   orderId: string;
   live?: boolean;
 }
-export async function cancelOrder({ exchange, symbol, orderId, live }: CancelOptions) {
+export const cancelOrder = (options: CancelOptions) => ownedAction(options, "cancel");
+export const reconcileOrder = (options: CancelOptions) => ownedAction(options, "reconcile");
+async function ownedAction(
+  { exchange, symbol, orderId, live }: CancelOptions,
+  action: "cancel" | "reconcile",
+) {
   market(exchange, symbol);
   if (!validId(orderId)) throw Error("Invalid order ID");
-  const result = { exchange, symbol, orderId, action: "cancel" };
+  const result = { exchange, symbol, orderId, action };
   if (live !== true) return { ...result, dryRun: true };
   const client = connect(exchange, symbol);
   return withJournal(async (rows, save) => {
@@ -156,9 +161,16 @@ export async function cancelOrder({ exchange, symbol, orderId, live }: CancelOpt
         r.exchange === exchange &&
         r.symbol === symbol &&
         r.id === orderId &&
-        r.status === "open",
+        (r.status === "open" || (action === "reconcile" && r.status === "cancel-requested")),
     );
     if (!row) throw Error("No matching owned open order");
+    if (action === "reconcile") {
+      const closed = await client.closed(orderId).catch(() => false);
+      if (!closed) throw Error("Terminal status unconfirmed. Reservation retained.");
+      row.status = "closed";
+      save();
+      return { ...result, dryRun: false, status: row.status };
+    }
     try {
       if (!(await client.cancel(orderId))) throw Error();
       // An asynchronous acknowledgement cannot release an open-order slot.

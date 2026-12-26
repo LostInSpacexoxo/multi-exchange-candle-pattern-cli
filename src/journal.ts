@@ -17,7 +17,7 @@ export interface RecordEntry {
   symbol: string;
   at: number;
   cents: number;
-  status: "pending" | "open" | "filled" | "cancelled" | "cancel-requested";
+  status: "pending" | "open" | "filled" | "closed" | "cancelled" | "cancel-requested";
   id?: string;
 }
 function load(path: string): RecordEntry[] {
@@ -48,7 +48,8 @@ function load(path: string): RecordEntry[] {
       r.cents > caps.perOrderUsd * 100 ||
       (r.status === "pending"
         ? r.id !== undefined
-        : !validId(r.id) || !["open", "filled", "cancelled", "cancel-requested"].includes(r.status))
+        : !validId(r.id) ||
+          !["open", "filled", "closed", "cancelled", "cancel-requested"].includes(r.status))
     )
       throw Error("Invalid journal");
   }
@@ -87,7 +88,8 @@ export function reserve(rows: RecordEntry[], order: RecordEntry) {
   if (totalSince(Math.floor(order.at / 86_400_000) * 86_400_000) > caps.dailyUsd * 100)
     throw Error("UTC daily cap exceeded");
   if (
-    rows.filter((r) => r.status !== "filled" && r.status !== "cancelled").length >= caps.openOrders
+    rows.filter((r) => ["pending", "open", "cancel-requested"].includes(r.status)).length >=
+    caps.openOrders
   )
     throw Error("Open order cap exceeded");
   rows.push(order);

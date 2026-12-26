@@ -5,7 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import nock from "nock";
-import { adapters, cancelOrder, exchanges, executeOrder, fixtureCandles } from "../dist/index.js";
+import {
+  adapters,
+  cancelOrder,
+  exchanges,
+  executeOrder,
+  fixtureCandles,
+  reconcileOrder,
+} from "../dist/index.js";
 
 assert.ok(nock.isActive(), "Offline HTTP interception required");
 nock.disableNetConnect();
@@ -18,9 +25,9 @@ after(() => {
 
 const hour = 3600000;
 const now = Math.floor(Date.now() / hour) * hour;
-const rows = fixtureCandles("BTC/USDT", "1h", 21).map((c, i) => ({
+const rows = fixtureCandles("BTC/USDT", "1h", 26).map((c, i) => ({
   ...c,
-  time: now - (20 - i) * hour,
+  time: now - (25 - i) * hour,
 }));
 const standard = rows.map(({ time, open, high, low, close, volume }) =>
   [time, open, high, low, close, volume].map(String),
@@ -58,7 +65,19 @@ const responses = {
 };
 const symbol = "BTC/USDT";
 const mock = () => nock(/^https:\/\/.+/);
-function mockCandles(ex) {
+const intervals = {
+  gateio: ["interval", "5m", "15m", "1h", "4h", "1d"],
+  kucoin: ["type", "5min", "15min", "1hour", "4hour", "1day"],
+  coinbase: ["granularity", "FIVE_MINUTE", "FIFTEEN_MINUTE", "ONE_HOUR", "FOUR_HOUR", "ONE_DAY"],
+  hyperliquid: ["interval", "5m", "15m", "1h", "4h", "1d"],
+  kraken: ["interval", "5", "15", "60", "240", "1440"],
+  htx: ["period", "5min", "15min", "60min", "4hour", "1day"],
+  binance: ["interval", "5m", "15m", "1h", "4h", "1d"],
+  bybit: ["interval", "5", "15", "60", "240", "D"],
+  okx: ["bar", "5m", "15m", "1H", "4H", "1Dutc"],
+  bitget: ["granularity", "5min", "15min", "1h", "4h", "1Dutc"],
+};
+function mockCandles(ex, inspect = () => {}) {
   const isHyper = ex === "hyperliquid";
   if (isHyper) {
     for (const [type, body] of Object.entries({
@@ -79,7 +98,10 @@ function mockCandles(ex) {
       : /kline|candle|ohlc/i;
   return mock()
     .intercept(path, isHyper ? "POST" : "GET")
-    .reply(function () {
+    .reply(function (url, body) {
+      inspect(
+        isHyper ? body.req : Object.fromEntries(new URL(url, "https://mock.invalid").searchParams),
+      );
       assert.equal(this.req.headers.authorization, undefined);
       return [200, responses[ex]];
     });
@@ -87,9 +109,34 @@ function mockCandles(ex) {
 for (const ex of exchanges)
   test(`${ex} public SDK candle shapes, sorting and closed bar filter`, async () => {
     const scope = mockCandles(ex);
-    assert.deepEqual(await adapters[ex](symbol, "1h", 20), rows.slice(0, -1));
+    assert.deepEqual(await adapters[ex](symbol, "1h", 20), rows.slice(-21, -1));
     scope.done();
   });
+for (const ex of exchanges)
+  test(`${ex} maps all supported intervals`, async () => {
+    const [field, ...values] = intervals[ex];
+    for (const [index, tf] of ["5m", "15m", "1h", "4h", "1d"].entries()) {
+      let sent;
+      mockCandles(ex, (params) => {
+        sent = params[field];
+      });
+      await adapters[ex](symbol, tf, 1);
+      assert.equal(sent, values[index]);
+      nock.cleanAll();
+    }
+  });
+const closedResponses = {
+  gateio: { id: "123", status: "closed" },
+  kucoin: { code: "200000", data: { id: "123", active: false } },
+  coinbase: { order: { order_id: "123", status: "FILLED" } },
+  hyperliquid: { status: "order", order: { order: { oid: 123 }, status: "filled" } },
+  kraken: { error: [], result: { 123: { status: "closed" } } },
+  htx: { status: "ok", data: { id: 123, state: "filled" } },
+  binance: { orderId: 123, status: "FILLED" },
+  bybit: { retCode: 0, result: { list: [{ orderId: "123", orderStatus: "Filled" }] } },
+  okx: { code: "0", msg: "", data: [{ ordId: "123", state: "filled" }] },
+  bitget: { code: "00000", data: [{ orderId: "123", status: "filled" }] },
+};
 const orderResponses = {
   gateio: { id: "123", status: "open" },
   kucoin: { code: "200000", data: { orderId: "123" } },
@@ -205,7 +252,18 @@ for (const exchange of exchanges)
       "utf8",
     );
     assert.equal(JSON.parse(journal)[0].status, "open");
-    assert.ok(!journal.includes(process.env[`${exchange.toUpperCase()}_API_KEY`]));
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key.startsWith(`${exchange.toUpperCase()}_`) && value.length > 12)
+        assert.ok(!journal.includes(value));
+    }
+    const method = ["hyperliquid", "kraken"].includes(exchange) ? "POST" : "GET";
+    mock()
+      .intercept(/order|info/i, method)
+      .reply(200, closedResponses[exchange]);
+    assert.equal(
+      (await reconcileOrder({ exchange, symbol, orderId: "123", live: true })).status,
+      "closed",
+    );
   });
 
 test("only open orders owned by this credential, exchange and pair can be cancelled", async () => {
@@ -241,4 +299,31 @@ test("failed submissions keep reservations and cannot leak SDK errors", async ()
   }
   mockCandles(exchange);
   await assert.rejects(executeOrder({ ...options, exchange }), /Open order cap/);
+});
+test("an asynchronous cancel retains its slot until matching terminal status", async () => {
+  const exchange = "bybit";
+  setup(exchange);
+  for (let i = 1; i <= 3; i++) {
+    mockCandles(exchange);
+    mock()
+      .post(/order/)
+      .reply(200, { retCode: 0, result: { orderId: String(i) } });
+    await executeOrder({ ...options, exchange });
+  }
+  const request = { exchange, symbol, orderId: "1", live: true };
+  mock()
+    .post(/cancel/)
+    .reply(200, { retCode: 0, result: { orderId: "1" } });
+  assert.equal((await cancelOrder(request)).status, "cancel-requested");
+  mock().get(/order/).reply(200, closedResponses.bybit);
+  await assert.rejects(reconcileOrder(request), /unconfirmed/);
+  mockCandles(exchange);
+  await assert.rejects(executeOrder({ ...options, exchange }), /Open order cap/);
+  mock()
+    .get(/order/)
+    .reply(200, { retCode: 0, result: { list: [{ orderId: "1", orderStatus: "Cancelled" }] } });
+  assert.equal((await reconcileOrder(request)).status, "closed");
+  mockCandles(exchange);
+  mock().post(/order/).reply(200, orderResponses.bybit);
+  assert.equal((await executeOrder({ ...options, exchange })).status, "open");
 });

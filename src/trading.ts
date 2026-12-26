@@ -28,6 +28,7 @@ interface Trader {
   owner: string;
   submit(entry: Entry): Promise<Receipt>;
   cancel(id: string): Promise<boolean>;
+  closed(id: string): Promise<boolean>;
 }
 export function validId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
@@ -74,6 +75,10 @@ export function trader(exchange: Exchange, pair: string): Trader {
           });
           return receipt(r.id, r.status === "closed");
         },
+        async closed(id) {
+          const r = await client.getSpotOrder({ order_id: id, currency_pair: symbol });
+          return r.id === id && ["closed", "cancelled"].includes(r.status ?? "");
+        },
         async cancel(id) {
           const r = await client.cancelSpotOrder({ currency_pair: symbol, order_id: id });
           return r.id === id && r.status === "cancelled";
@@ -94,6 +99,10 @@ export function trader(exchange: Exchange, pair: string): Trader {
           });
           return receipt(r.data.orderId);
         },
+        async closed(id) {
+          const { data } = await client.getHFOrderDetailsByOrderId({ orderId: id, symbol });
+          return data.id === id && data.active === false;
+        },
         async cancel(orderId) {
           return (await client.cancelHFOrder({ symbol, orderId })).data.orderId === orderId;
         },
@@ -112,6 +121,13 @@ export function trader(exchange: Exchange, pair: string): Trader {
             },
           });
           return receipt(r.success && r.success_response?.order_id);
+        },
+        async closed(id) {
+          const { order } = await client.getOrder({ order_id: id });
+          return (
+            order.order_id === id &&
+            ["FILLED", "CANCELLED", "EXPIRED", "FAILED"].includes(order.status)
+          );
         },
         async cancel(id) {
           const [r] = (await client.cancelOrders({ order_ids: [id] })).results;
@@ -142,6 +158,14 @@ export function trader(exchange: Exchange, pair: string): Trader {
             ? receipt(status.filled.oid, true)
             : receipt("resting" in status && status.resting.oid);
         },
+        async closed(id) {
+          const r = await client.getOrderStatus({ oid: id });
+          return (
+            r.status === "order" &&
+            String(r.order.order.oid) === id &&
+            ["filled", "canceled", "rejected"].includes(r.order.status)
+          );
+        },
         async cancel(id) {
           if (!Number.isSafeInteger(+id) || String(+id) !== id) return false;
           const r = await client.cancelOrders({ cancels: [{ a: symbol, o: +id }] });
@@ -163,6 +187,10 @@ export function trader(exchange: Exchange, pair: string): Trader {
           });
           return receipt(r.result.txid?.[0]);
         },
+        async closed(id) {
+          const { result } = await client.getOrders({ txid: id });
+          return ["closed", "canceled", "expired"].includes(result[id].status);
+        },
         async cancel(txid) {
           const { result } = await client.cancelOrder({ txid });
           return result.count === 1 && !result.pending;
@@ -182,6 +210,13 @@ export function trader(exchange: Exchange, pair: string): Trader {
             amount: quantity,
           });
           return receipt(r.status === "ok" && r.data);
+        },
+        async closed(id) {
+          const { data } = await client.getOrder({ orderId: id });
+          return (
+            String(data.id) === id &&
+            ["filled", "canceled", "partial-canceled"].includes(data.state)
+          );
         },
         async cancel(orderId) {
           const r = await client.cancelOrderById({ orderId });
@@ -205,6 +240,13 @@ export function trader(exchange: Exchange, pair: string): Trader {
           });
           return receipt(r.orderId, r.status === "FILLED");
         },
+        async closed(id) {
+          const r = await client.getOrder({ symbol, orderId: id });
+          return (
+            String(r.orderId) === id &&
+            ["FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED"].includes(r.status)
+          );
+        },
         async cancel(orderId) {
           const r = await client.cancelOrder({ symbol, orderId });
           return String(r.orderId) === orderId && r.status === "CANCELED";
@@ -225,6 +267,19 @@ export function trader(exchange: Exchange, pair: string): Trader {
             qty: quantity,
           });
           return receipt(r.retCode === 0 && r.result.orderId);
+        },
+        async closed(id) {
+          const r = await client.getHistoricOrders({ category: "spot", symbol, orderId: id });
+          return (
+            r.retCode === 0 &&
+            r.result.list.some(
+              (o) =>
+                o.orderId === id &&
+                ["Filled", "Cancelled", "PartiallyFilledCanceled", "Rejected"].includes(
+                  o.orderStatus,
+                ),
+            )
+          );
         },
         async cancel(orderId) {
           const r = await client.cancelOrder({ category: "spot", symbol, orderId });
@@ -247,6 +302,10 @@ export function trader(exchange: Exchange, pair: string): Trader {
           });
           return receipt(r.sCode === "0" && r.ordId);
         },
+        async closed(id) {
+          const orders = await client.getOrderDetails({ instId: symbol, ordId: id });
+          return orders.some((o) => o.ordId === id && ["filled", "canceled"].includes(o.state));
+        },
         async cancel(ordId) {
           const [r] = await client.cancelOrder({ instId: symbol, ordId });
           return r.sCode === "0" && r.ordId === ordId;
@@ -267,6 +326,15 @@ export function trader(exchange: Exchange, pair: string): Trader {
             size: quantity,
           });
           return receipt(r.code === "00000" && r.data.orderId);
+        },
+        async closed(id) {
+          const r = await client.getSpotOrder({ orderId: id });
+          return (
+            r.code === "00000" &&
+            r.data.some(
+              (o) => o.orderId === id && ["filled", "cancelled", "canceled"].includes(o.status),
+            )
+          );
         },
         async cancel(orderId) {
           const r = await client.spotCancelOrder({ symbol, orderId });
