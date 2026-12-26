@@ -26,7 +26,8 @@
     "lint": "biome check src test scripts",
     "test": "npm run build && node --test test/*.test.mjs",
     "test:live": "node scripts/live.mjs",
-    "verify:package": "npm run build && node scripts/verify.mjs"
+    "verify:package": "npm run build && node scripts/verify.mjs",
+    "prepare": "npm run build"
   },
   "dependencies": {
     "@siebly/htx-api": "1.2.1",
@@ -47,5 +48,9 @@
     "@types/node": "^22.20.8",
     "nock": "^14.0.17",
     "typescript": "^7.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LostInSpacexoxo/multi-exchange-candle-pattern-cli.git"
   }
 }

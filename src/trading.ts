@@ -47,11 +47,10 @@ export function trader(exchange: Exchange, pair: string): Trader {
     if (!value) throw Error(`Missing ${key}`);
     return value;
   }
-  const apiKey = read(exchange === "hyperliquid" ? "ACCOUNT_ADDRESS" : "API_KEY");
-  const apiSecret = read(exchange === "hyperliquid" ? "PRIVATE_KEY" : "API_SECRET").replaceAll(
-    "\\n",
-    "\n",
-  );
+  const apiKey = exchange === "hyperliquid" ? read("ACCOUNT_ADDRESS") : read("API_KEY");
+  const apiSecret = (
+    exchange === "hyperliquid" ? read("PRIVATE_KEY") : read("API_SECRET")
+  ).replaceAll("\\n", "\n");
   const credentials = { apiKey, apiSecret };
   const account = exchange === "htx" ? read("ACCOUNT_ID") : "";
   const owner = createHash("sha256")
