@@ -93,3 +93,39 @@ test("CSV quotes delimiters and neutralizes spreadsheet formulas", () => {
   ]);
   assert.equal(csv, 'a,b,c,d,e,f,g\r\n\'=2+2,\' +3,\'-4,\'@user,"hi,""yo""",-2,\'\tcmd');
 });
+test("volume confirmation handles zero baselines and low volume", async () => {
+  const options = {
+    symbols: ["BTC/USDT"],
+    timeframes: ["1h"],
+    exchanges: ["htx"],
+    breakoutsOnly: true,
+  };
+  const bars = fixtureCandles("BTC/USDT", "1h");
+  bars.at(-1).volume = 50;
+  assert.equal((await scan(options, async () => bars)).signals.length, 0);
+  assert.equal((await scan({ ...options, minRvol: 0 }, async () => bars)).signals.length, 1);
+  for (const bar of bars) bar.volume = 0;
+  assert.equal(analyzeBreakout(bars).rvol, null);
+  assert.equal((await scan(options, async () => bars)).signals.length, 0);
+});
+test("staggered closes never confirm each other and future higher candles cannot affect alignment", async () => {
+  const options = {
+    symbols: ["ETH/USDT"],
+    exchanges: ["binance", "okx", "bybit"],
+    timeframes: ["15m", "1h"],
+    breakoutsOnly: true,
+  };
+  const { signals } = await scan(options, async (ex, symbol, tf) => {
+    const bars = fixtureCandles(symbol, tf);
+    if (ex === "bybit" && tf === "15m") for (const bar of bars) bar.time -= 900000;
+    if (tf === "1h") {
+      const last = bars.at(-1);
+      last.close = last.low = 1000;
+    }
+    return bars;
+  });
+  assert.equal(signals.find((s) => s.exchange === "bybit" && s.timeframe === "15m").consensus, 1);
+  assert.equal(signals.find((s) => s.exchange === "bybit" && s.timeframe === "15m").alignment, 100);
+  assert.equal(signals.find((s) => s.exchange === "binance" && s.timeframe === "15m").alignment, 0);
+  assert.ok(signals.every((s, i) => i === 0 || signals[i - 1].score >= s.score));
+});

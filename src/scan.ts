@@ -63,7 +63,7 @@ export async function scan(
   options: ScanOptions,
   source: CandleSource = fetchCandles,
 ): Promise<ScanResult> {
-  const { lookback = 20, minRvol = 0, fixture = false } = options;
+  const { lookback = 20, minRvol = options.breakoutsOnly ? 1 : 0, fixture = false } = options;
   const symbols = [...new Set(options.symbols)],
     frames = [...new Set(options.timeframes)],
     venues = [...new Set(options.exchanges ?? exchanges)];
